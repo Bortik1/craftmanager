@@ -1,0 +1,355 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Block Manager — Баланс v2</title>
+<style>
+  * { box-sizing: border-box; }
+  body { font-family: 'Courier New', monospace; background:#141414; color:#ddd; margin:0; padding:16px; }
+  h1 { color:#55FF55; font-size:22px; margin:0 0 10px; }
+  .top { background:#232323; border:2px solid #444; padding:10px; margin-bottom:14px; color:#FFAA00; }
+  .row { display:flex; flex-wrap:wrap; gap:10px; }
+  .card { background:#242424; border:2px solid #444; padding:12px; width:230px; }
+  .card.inPvP { border-color:#FF5555; }
+  .card.inBuild { border-color:#55FFFF; }
+  .name { color:#55FFFF; font-weight:bold; margin-bottom:6px; }
+  .stat { font-size:13px; color:#bbb; }
+  .bar { background:#111; height:8px; margin:6px 0; border:1px solid #444; }
+  .bar > i { display:block; height:100%; background:#55FF55; }
+  button { background:#3b8526; color:#fff; border:none; border-bottom:3px solid #2a631b;
+           padding:7px 12px; font-family:inherit; cursor:pointer; margin:4px 4px 0 0; font-size:13px; }
+  button:disabled { background:#555; border-bottom-color:#333; cursor:not-allowed; }
+  button.gray { background:#555; border-bottom-color:#333; }
+  button.red { background:#8b2020; border-bottom-color:#5a1414; }
+  button.blue { background:#2050a0; border-bottom-color:#103070; }
+  button.orange { background:#a06020; border-bottom-color:#704010; }
+  button.purple { background:#6a20a0; border-bottom-color:#401070; }
+  #log { background:#000; border:1px solid #444; padding:10px; height:170px; overflow-y:auto;
+         margin-top:14px; font-size:13px; line-height:1.5; }
+  .win { color:#55FF55; } .lose { color:#FF5555; } .info { color:#888; }
+  .team-info { background:#1a1a1a; border:1px solid #444; padding:8px; margin:10px 0; font-size:13px; }
+  .team-info span { margin-right:15px; }
+  .pvp-label { color:#FF5555; } .build-label { color:#55FFFF; }
+  .shop { background:#1a1a1a; border:2px solid #6a20a0; padding:12px; margin:14px 0; }
+  .shop h3 { color:#AA55FF; margin:0 0 10px; font-size:16px; }
+  .upgrade { background:#242424; border:1px solid #444; padding:10px; margin:8px 0; display:flex; justify-content:space-between; align-items:center; }
+  .upgrade.owned { border-color:#55FF55; opacity:0.7; }
+  .upgrade-info { flex:1; }
+  .upgrade-name { color:#AA55FF; font-weight:bold; }
+  .upgrade-desc { font-size:12px; color:#888; margin-top:4px; }
+</style>
+</head>
+<body>
+
+<h1>⛏ Block Manager — Баланс v2</h1>
+<div class="top">
+  📅 День: <b id="day">1</b> &nbsp;|&nbsp;
+  💰 Монеты: <b id="money">150</b> &nbsp;|&nbsp;
+  🏆 <b id="wins">0</b> побед / <b id="losses">0</b> поражений
+</div>
+
+<div class="team-info">
+  <span class="pvp-label">⚔️ PvP состав (3 игрока): <b id="pvpCount">0</b>/3</span>
+  <span class="build-label">🏗 Build состав (1 игрок): <b id="buildCount">0</b>/1</span>
+</div>
+
+<div class="row" id="roster"></div>
+
+<div class="shop">
+  <h3>🏢 Улучшения базы</h3>
+  <div id="upgrades"></div>
+</div>
+
+<div style="margin-top:14px">
+  <button id="btnPvP" onclick="playMatch('pvp')">⚔️ PvP матч (3x3)</button>
+  <button id="btnBuild" class="blue" onclick="playMatch('build')">🏗 BuildBattle (1x1)</button>
+  <button class="gray" onclick="rest()">🛏 Отдых (новый день)</button>
+  <button class="gray" onclick="hire()">➕ Нанять игрока (250)</button>
+  <button class="red" onclick="resetGame()">🗑 Сброс</button>
+</div>
+
+<div id="log"></div>
+
+<script>
+const NICKS = ["CraftLord","EnderKid","RedstonePro","DiamondFist","NoobSlayer","PiglinKing",
+               "SkyWarsGod","VoidWalker","BlockPusher","CreeperHug","TNT_Master","AimSensei"];
+const rnd = (a,b) => Math.floor(Math.random()*(b-a+1))+a;
+const pick = arr => arr[rnd(0,arr.length-1)];
+
+const UPGRADES = [
+  { id:'training', name:'Улучшенный полигон', cost:500, desc:'Тренировки дают +2 к стату вместо +1' },
+  { id:'rest', name:'Комната отдыха', cost:400, desc:'Отдых восстанавливает 60% энергии вместо 40%' },
+  { id:'sponsor', name:'Спонсорский контракт', cost:800, desc:'Пассивный доход +30 монет каждый день' }
+];
+
+function makePlayer(tier=0){
+  return {
+    id: Math.random().toString(36).slice(2),
+    name: pick(NICKS) + rnd(1,99),
+    aim: rnd(3,7)+tier, reaction: rnd(3,7)+tier, clutch: rnd(3,7)+tier,
+    creativity: rnd(3,7)+tier, speed: rnd(3,7)+tier, style: rnd(3,7)+tier,
+    energy: 100
+  };
+}
+
+let S = load();
+let isActionCooldown = false; // Глобальный кулдаун на все действия
+
+function load(){
+  const raw = localStorage.getItem('blockManager');
+  if(raw) return JSON.parse(raw);
+  const p1 = makePlayer(), p2 = makePlayer(), p3 = makePlayer();
+  return { 
+    day:1, money:150, wins:0, losses:0, 
+    roster:[p1,p2,p3], 
+    pvpTeam:[], 
+    buildTeam:null,
+    upgrades:[]
+  };
+}
+function save(){ localStorage.setItem('blockManager', JSON.stringify(S)); }
+
+function log(text, cls='info'){
+  const el = document.getElementById('log');
+  el.innerHTML += `<div class="${cls}">&gt; ${text}</div>`;
+  el.scrollTop = el.scrollHeight;
+}
+
+function startCooldown(){
+  isActionCooldown = true;
+  render();
+  setTimeout(() => {
+    isActionCooldown = false;
+    render();
+  }, 600);
+}
+
+function togglePvP(id){
+  if(isActionCooldown) return;
+  const idx = S.pvpTeam.indexOf(id);
+  if(idx > -1){
+    S.pvpTeam.splice(idx, 1);
+    log(`Игрок убран из PvP состава.`);
+  } else {
+    if(S.pvpTeam.length >= 3){
+      log(`PvP состав полон (макс. 3 игрока).`, 'lose');
+      return;
+    }
+    if(S.buildTeam === id){
+      S.buildTeam = null;
+      log(`Игрок убран из Build состава (переведен в PvP).`);
+    }
+    S.pvpTeam.push(id);
+    log(`Игрок добавлен в PvP состав.`);
+  }
+  save(); render();
+}
+
+function toggleBuild(id){
+  if(isActionCooldown) return;
+  if(S.buildTeam === id){
+    S.buildTeam = null;
+    log(`Игрок убран из Build состава.`);
+  } else {
+    const pvpIdx = S.pvpTeam.indexOf(id);
+    if(pvpIdx > -1){
+      S.pvpTeam.splice(pvpIdx, 1);
+      log(`Игрок убран из PvP состава (переведен в Build).`);
+    }
+    S.buildTeam = id;
+    log(`Игрок назначен в Build состав.`);
+  }
+  save(); render();
+}
+
+function buyUpgrade(id){
+  if(isActionCooldown) return;
+  const up = UPGRADES.find(u=>u.id===id);
+  if(S.upgrades.includes(id) || S.money < up.cost) return;
+  S.money -= up.cost;
+  S.upgrades.push(id);
+  log(`Куплено: ${up.name}!`, 'win');
+  save();
+  startCooldown(); // Кулдаун после покупки
+}
+
+function render(){
+  document.getElementById('day').textContent = S.day;
+  document.getElementById('money').textContent = S.money;
+  document.getElementById('wins').textContent = S.wins;
+  document.getElementById('losses').textContent = S.losses;
+  document.getElementById('pvpCount').textContent = S.pvpTeam.length;
+  document.getElementById('buildCount').textContent = S.buildTeam ? 1 : 0;
+
+  document.getElementById('roster').innerHTML = S.roster.map(p => {
+    const inPvP = S.pvpTeam.includes(p.id);
+    const inBuild = S.buildTeam === p.id;
+    let cls = '';
+    if(inPvP) cls = 'inPvP';
+    else if(inBuild) cls = 'inBuild';
+
+    return `
+    <div class="card ${cls}">
+      <div class="name">${p.name}</div>
+      <div class="stat">⚔️ Аим: ${p.aim} · Реакция: ${p.reaction} · Хлад: ${p.clutch}</div>
+      <div class="stat">🏗 Креатив: ${p.creativity} · Скорость: ${p.speed} · Стиль: ${p.style}</div>
+      <div class="stat">Энергия: ${p.energy}%</div>
+      <div class="bar"><i style="width:${p.energy}%;background:${p.energy<30?'#FF5555':'#55FF55'}"></i></div>
+      <button class="${inPvP?'orange':''}" onclick="togglePvP('${p.id}')" ${(inBuild||isActionCooldown)?'disabled':''}>${inPvP?'Убрать из PvP':'В PvP'}</button>
+      <button class="${inBuild?'blue':''}" onclick="toggleBuild('${p.id}')" ${(inPvP||isActionCooldown)?'disabled':''}>${inBuild?'Убрать из Build':'В Build'}</button>
+      <button class="gray" onclick="train('${p.id}')" ${(S.money<40||p.energy<20||isActionCooldown)?'disabled':''}>Трен. (40)</button>
+    </div>`;
+  }).join('');
+
+  document.getElementById('upgrades').innerHTML = UPGRADES.map(up => {
+    const owned = S.upgrades.includes(up.id);
+    const canBuy = !owned && S.money >= up.cost && !isActionCooldown;
+    return `
+    <div class="upgrade ${owned?'owned':''}">
+      <div class="upgrade-info">
+        <div class="upgrade-name">${up.name} ${owned?'✓':''}</div>
+        <div class="upgrade-desc">${up.desc}</div>
+      </div>
+      <button class="purple" onclick="buyUpgrade('${up.id}')" ${!canBuy?'disabled':''}>
+        ${owned?'Куплено':up.cost+' 💰'}
+      </button>
+    </div>`;
+  }).join('');
+
+  const matchDisabled = isActionCooldown || S.pvpTeam.length !== 3;
+  const buildDisabled = isActionCooldown || !S.buildTeam;
+  
+  document.getElementById('btnPvP').disabled = matchDisabled;
+  document.getElementById('btnBuild').disabled = buildDisabled;
+  
+  // Блокируем все кнопки во время кулдауна
+  document.querySelectorAll('button').forEach(btn => {
+    if(isActionCooldown && !btn.id.includes('btn')){
+      btn.disabled = true;
+    }
+  });
+}
+
+function train(id){
+  if(isActionCooldown) return;
+  const p = S.roster.find(x=>x.id===id);
+  if(S.money < 40 || p.energy < 20) return;
+  
+  const stats = ['aim','reaction','clutch','creativity','speed','style'];
+  const names = {aim:'Аим', reaction:'Реакция', clutch:'Хладнокровие', 
+                 creativity:'Креатив', speed:'Скорость', style:'Стиль'};
+  const stat = pick(stats);
+  const gain = S.upgrades.includes('training') ? 2 : 1;
+  S.money -= 40; p.energy -= 20; p[stat] += gain;
+  log(`${p.name} тренируется: ${names[stat]} +${gain} (теперь ${p[stat]}).`);
+  save();
+  startCooldown(); // Кулдаун после тренировки
+}
+
+function rest(){
+  if(isActionCooldown) return;
+  S.day++;
+  const restore = S.upgrades.includes('rest') ? 60 : 40;
+  S.roster.forEach(p => p.energy = Math.min(100, p.energy + restore));
+  if(S.upgrades.includes('sponsor')){
+    S.money += 30;
+    log(`День ${S.day}. Спонсоры прислали +30 монет.`);
+  } else {
+    log(`День ${S.day}. Команда отдохнула, энергия восстановлена.`);
+  }
+  save();
+  startCooldown(); // Кулдаун после отдыха
+}
+
+function hire(){
+  if(isActionCooldown || S.money < 250) return;
+  S.money -= 250;
+  // ИСПРАВЛЕНО: бонус растет медленнее (максимум +2)
+  const tier = Math.min(2, Math.floor(S.day/10));
+  const p = makePlayer(tier);
+  S.roster.push(p);
+  log(`Подписан новый игрок: ${p.name} (бонус +${tier}).`, 'win');
+  save();
+  startCooldown(); // Кулдаун после найма
+}
+
+function playMatch(mode){
+  if(isActionCooldown) return;
+  
+  const modeName = mode === 'pvp' ? 'PvP (3x3)' : 'BuildBattle (1x1)';
+  
+  let myPower, enPower, teamNames;
+  
+  if(mode === 'pvp'){
+    const myTeam = S.pvpTeam.map(id => S.roster.find(p=>p.id===id));
+    teamNames = myTeam.map(p=>p.name).join(', ');
+    const avgShape = myTeam.reduce((sum,p) => sum + (0.6 + 0.4 * (p.energy/100)), 0) / myTeam.length;
+    myPower = Math.round(myTeam.reduce((sum,p) => sum + p.aim + p.reaction + p.clutch, 0) * avgShape) + rnd(0,10);
+    
+    // ИСПРАВЛЕНО: враги масштабируются от силы моей команды
+    const myAvgPower = myTeam.reduce((sum,p) => sum + p.aim + p.reaction + p.clutch, 0) / myTeam.length;
+    const enemyTier = Math.max(0, Math.floor(myAvgPower / 15) - 2); // Враги слабее моей команды
+    
+    const enemyTeam = [makePlayer(enemyTier), makePlayer(enemyTier), makePlayer(enemyTier)];
+    const enemyNames = enemyTeam.map(p=>p.name).join(', ');
+    enPower = enemyTeam.reduce((sum,p) => sum + p.aim + p.reaction + p.clutch, 0) + rnd(0,10);
+    
+    myTeam.forEach(p => p.energy = Math.max(0, p.energy - 25));
+    
+    log(`--- День ${S.day}: ${modeName} ---`);
+    log(`Моя команда: ${teamNames}`);
+    log(`Вражеская команда: ${enemyNames}`);
+  } else {
+    const player = S.roster.find(p=>p.id===S.buildTeam);
+    teamNames = player.name;
+    const shape = 0.6 + 0.4 * (player.energy/100);
+    myPower = Math.round((player.creativity + player.speed + player.style) * shape) + rnd(0,10);
+    
+    // ИСПРАВЛЕНО: враг масштабируется от силы моего игрока
+    const myBuildPower = player.creativity + player.speed + player.style;
+    const enemyTier = Math.max(0, Math.floor(myBuildPower / 10) - 2);
+    
+    const enemy = makePlayer(enemyTier);
+    enPower = (enemy.creativity + enemy.speed + enemy.style) + rnd(0,10);
+    
+    player.energy = Math.max(0, player.energy - 25);
+    
+    log(`--- День ${S.day}: ${modeName} ---`);
+    log(`${player.name} vs ${enemy.name}`);
+  }
+  
+  isActionCooldown = true;
+  render();
+
+  setTimeout(()=>{
+    log(`Сила: ${myPower} vs ${enPower}`);
+    if(myPower > enPower){
+      S.wins++; S.money += 90;
+      log(`ПОБЕДА в ${modeName}! +90 монет`, 'win');
+    } else if(myPower === enPower){
+      S.money += 30;
+      log(`Ничья. +30 монет`, 'info');
+    } else {
+      S.losses++; S.money += 20;
+      log(`ПОРАЖЕНИЕ. +20 монет утешения`, 'lose');
+    }
+    S.day++;
+    isActionCooldown = false;
+    save(); render();
+  }, 600);
+}
+
+function resetGame(){
+  if(isActionCooldown) return;
+  if(!confirm('Сбросить весь прогресс?')) return;
+  localStorage.removeItem('blockManager');
+  S = load(); document.getElementById('log').innerHTML = '';
+  log('Новая карьера начата.'); save(); render();
+}
+
+log('Карьера начата. Все действия теперь имеют кулдаун.');
+render();
+</script>
+</body>
+</html>
